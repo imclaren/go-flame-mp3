@@ -18,7 +18,7 @@ Use it in these cases:
 
 Do not use it in these cases:
 
-- Speed matters more than deployment. The Rust version is more than twice as fast.
+- Speed matters more than deployment. The Rust version is about 1.4 times as fast in parallel mode and twice as fast in serial mode. For many files at once, the original FLAME needs less than half of the processor time.
 - The output must have a variable bitrate, or a sample rate below 44100 Hz. Neither is supported.
 - The audio is live and needs a short delay. The encoder holds back more than one second of audio.
 - A program must decode MP3. This module only encodes.
@@ -38,6 +38,16 @@ go get github.com/imclaren/go-flame@latest
 ```
 
 The package name is `flame`.
+
+### Optional vector instructions
+
+Go 1.27 has an experimental `simd` package. On arm64, this setting builds a faster version with the same output:
+
+```sh
+GOEXPERIMENT=simd go install github.com/imclaren/go-flame/cmd/go-flame@latest
+```
+
+The setting applies to the whole program, so a program that uses the library must be built with it as well. Without the setting, the module does not use the package.
 
 ## Usage
 
@@ -76,6 +86,7 @@ return enc.Close()
 | Task | Command |
 |---|---|
 | Run all tests | `go test ./...` |
+| Run all tests with the `simd` package | `GOEXPERIMENT=simd go test ./...` |
 | Run all tests with the race detector | `go test -race ./...` |
 | Fuzz the encoder | `go test -run '^$' -fuzz '^FuzzEncoder$' -fuzztime 40s .` |
 | Fuzz the stream inspection | `go test -run '^$' -fuzz '^FuzzInspect$' -fuzztime 40s .` |
@@ -96,18 +107,24 @@ The differences therefore come from the last bit of functions such as the arctan
 
 ### Speed
 
-These figures are for a stereo file of 552.6 seconds at 44100 Hz and 96 kbit/s, on the same computer.
+These figures are for a stereo file of 552.6 seconds at 44100 Hz and 96 kbit/s, on the same computer. Each figure is the median of three runs.
 
 | Encoder | Serial | Parallel |
 |---|---|---|
-| go-flame | 39 times real time | 92 times real time |
-| Granule 0.4.0 (Rust) | 91 times real time | 210 times real time |
+| go-flame | 44 times real time | 156 times real time |
+| go-flame with `GOEXPERIMENT=simd` | 54 times real time | 163 times real time |
+| FLAME (C, revision `1a4f065`) | 108 times real time | Not available |
+| Granule 0.4.0 (Rust) | 93 times real time | 216 times real time |
+
+FLAME has no parallel mode. The parallel mode of go-flame finishes a file sooner than FLAME, but it uses about three times as much processor time.
 
 ## Limitations
 
 - The output is not always identical to that of the Rust version, for the reason given above. A comparison of hashes between the two versions can therefore fail, although both streams are valid.
 - The output was identical on arm64 and in a WebAssembly build. It has been compiled for amd64, 386, riscv64 and s390x, but not run on them. Go uses different mathematical functions on some processors, so the golden test can fail there.
-- The encoder uses no vector instructions, which explains most of the difference in speed from the Rust version.
+- A normal build uses no vector instructions, because the Go compiler does not create them from ordinary loops. This explains most of the difference in speed from the Rust version.
+- The version with vector instructions needs Go 1.27, an arm64 processor and an experimental setting. All other builds use the ordinary code, which gives the same output and is slower.
+- The parallel mode uses between four and five processor cores. One goroutine must code the frames in order, so more cores do not make it faster. With fewer than five cores for each active encoder, the mode does without one of its goroutines and is slower.
 - The output rate is 44100 or 48000 Hz, and the input rate must be at least 44100 Hz. Other input must be converted first.
 - The bitrate is constant, from 32 to 160 kbit/s per channel and up to 320 kbit/s in total. Variable and average bitrates are not available.
 - The encoder holds back at least 48 frames, which is 1.25 seconds at 44100 Hz. It is therefore not suitable for conversations in real time.

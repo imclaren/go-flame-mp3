@@ -145,25 +145,25 @@ func planStep(curve rateCurve, main, spacing int, next *[planStates]float32, out
 	}
 }
 
-// addMin sets each dst[i] to the smaller of dst[i] and cost + src[i].
-func addMin(dst, src []float32, cost float32) {
+// addMinGo sets each dst[i] to the smaller of dst[i] and cost + src[i].
+func addMinGo(dst, src []float32, cost float32) {
 	src = src[:len(dst)]
 	for i, v := range dst {
 		dst[i] = min(v, cost+src[i])
 	}
 }
 
-// plan looks ahead over the whole window. The first curve belongs to the
-// current frame. The last price sets the value of bits after the window.
-func (r *reservoir) plan(curve func(int) rateCurve, lastPrice float64) (plan, error) {
+// forecast returns the expected cost of the later frames of the window for
+// each number of bytes that the current frame can leave in the reservoir. It
+// does not depend on the bytes that are in the reservoir now. The clock
+// stands before the current frame, whose curve has the index 0. The last
+// price sets the value of bits after the window.
+func forecast(clock slots, capacity int, curve func(int) rateCurve, lastPrice float64) ([]float32, error) {
 	const n = lookahead + 1
 	price := float32(math.Exp2(lastPrice))
 	if !(price >= 0 && price < planInfinity/4096) {
-		return plan{}, errPlan
+		return nil, errPlan
 	}
-	frame := r.frame()
-	capacity := frame.capacity
-	clock := r.slots
 	var main [n]int
 	for i := range main {
 		_, size := clock.advance()
@@ -187,19 +187,21 @@ func (r *reservoir) plan(curve func(int) rateCurve, lastPrice float64) (plan, er
 	}
 	// The current decision always uses single bytes.
 	expandGrid(next, out, capacity)
+	return append([]float32(nil), out[:capacity+1]...), nil
+}
+
+// plan selects the size of the current frame.
+func (f *frameBudget) plan(curve rateCurve, future []float32) plan {
 	best, saved := float32(planInfinity), 0
-	for _, p := range curve(0) {
-		left := frame.available - p.bits
+	for _, p := range curve {
+		left := f.available - p.bits
 		if left < 0 {
 			continue
 		}
-		level := min(left/8, capacity)
-		if cost := p.distortion + out[level]; cost < best {
+		level := min(left/8, f.capacity)
+		if cost := p.distortion + future[level]; cost < best {
 			best, saved = cost, level
 		}
 	}
-	return plan{
-		target: frame.available - 8*saved,
-		future: append([]float32(nil), out[:capacity+1]...),
-	}, nil
+	return plan{target: f.available - 8*saved, future: future}
 }

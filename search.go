@@ -77,7 +77,6 @@ type laneSums [2][5][shortLanes]float32
 type priceRow struct {
 	zero, active int
 	costs        [maxSteps]float32
-	options      [maxSteps]uint8
 	// optimum is the exponent of the best step. It is valid when coded is
 	// set. Otherwise silence is the best choice.
 	optimum int
@@ -85,39 +84,66 @@ type priceRow struct {
 }
 
 func (r *priceRow) price(t *bandTable, lambda float32) {
-	all := t.candidates
-	none := t.cost(&all[0], lambda)
+	none := t.cost(0, lambda)
 	r.zero, r.active = t.zero, t.active
-	r.options[0], r.costs[0] = 0, none
+	r.costs[0] = none
 	r.coded = false
 	if t.active == 1 {
 		return
 	}
+	lp, delta := lambda, float32(0)
+	if t.metric.penalty != 0 && lambda > t.cap {
+		lp, delta = t.cap, lambda-t.cap
+	}
 	// Silence replaces any step that does not cost less.
-	for k := 1; k < t.active; k++ {
-		r.costs[k], r.options[k] = none, 0
-	}
-	best, step := none, 0
-	capped := t.metric.penalty != 0 && lambda > t.cap
-	for i := 1; i < len(all); i++ {
-		c := &all[i]
-		var cost float32
-		if capped {
-			cost = t.cost(c, lambda)
-		} else {
-			cost = fma32(lambda, float32(c.bits)+c.penalty, c.distortion)
+	n, costs := t.candidates.len()-1, r.costs[1:t.active]
+	all := t.candidates.slice(1, n+1)
+	if n == len(costs) {
+		priceCandidates(&all, lp, delta, none, costs)
+	} else {
+		var buffer [3 * maxSteps]float32
+		priceCandidates(&all, lp, delta, none, buffer[:n])
+		for k := range costs {
+			costs[k] = none
 		}
-		k := c.k & (maxSteps - 1)
-		if cost < r.costs[k] {
-			r.costs[k], r.options[k] = cost, uint8(i)
-		}
-		if cost < best {
-			best, step = cost, int(k)
+		for i, s := range all.selections {
+			k := s.k & (maxSteps - 1)
+			r.costs[k] = min(r.costs[k], buffer[i])
 		}
 	}
-	if step != 0 {
-		r.optimum, r.coded = r.zero-step, true
+	best := none
+	for _, v := range costs {
+		best = min(best, v)
 	}
+	if best < none {
+		step := 0
+		for costs[step] != best {
+			step++
+		}
+		r.optimum, r.coded = r.zero-step-1, true
+	}
+}
+
+// priceCandidatesGo computes the cost of each candidate, up to the cost none.
+func priceCandidatesGo(c *candidates, lp, delta, none float32, costs []float32) {
+	distortion, penalty, bits := c.distortion[:len(costs)], c.penalty[:len(costs)], c.bits[:len(costs)]
+	for i := range costs {
+		costs[i] = min(none, fma32(lp, bits[i]+penalty[i], fma32(delta, bits[i], distortion[i])))
+	}
+}
+
+// cheapest returns the first of the cheapest candidates of a step.
+func (t *bandTable) cheapest(k int, lambda float32) int {
+	if k == 0 {
+		return 0
+	}
+	best := int(t.ends[k-1])
+	for i := best + 1; i < int(t.ends[k]); i++ {
+		if t.cost(i, lambda) < t.cost(best, lambda) {
+			best = i
+		}
+	}
+	return best
 }
 
 // index returns the step for an exponent, or 0 for silence.
@@ -193,21 +219,21 @@ func addConstant(dst []float32, v float32) {
 	}
 }
 
-func addRow(dst, src []float32) {
+func addRowGo(dst, src []float32) {
 	src = src[:len(dst)]
 	for i, v := range src {
 		dst[i] += v
 	}
 }
 
-func addPairMin(dst, a, b []float32) {
+func addPairMinGo(dst, a, b []float32) {
 	a, b = a[:len(dst)], b[:len(dst)]
 	for i := range dst {
 		dst[i] += min(a[i], b[i])
 	}
 }
 
-func pairMin(dst, a, b []float32) {
+func pairMinGo(dst, a, b []float32) {
 	a, b = a[:len(dst)], b[:len(dst)]
 	for i := range dst {
 		dst[i] = min(a[i], b[i])
@@ -238,15 +264,10 @@ type gainSearch struct {
 	cost       float32
 }
 
-// winner finds the best lane and compression index of a cost matrix. Ties
+// winner finds the best lane and compression index of a cost matrix. The
+// argument best holds the lowest cost of each lane with its penalty. Ties
 // prefer the lower gain, then the lower index.
-func (g *gainSearch) winner(scale int, costs *[16][longLanes]float32) (lane, comp int, ok bool) {
-	best := costs[0]
-	for c := 1; c < 16; c++ {
-		for i := range g.count {
-			best[i] = min(best[i], costs[c][i]+g.penalty[c])
-		}
-	}
+func (g *gainSearch) winner(scale int, costs *[16][longLanes]float32, best *[longLanes]float32) (lane, comp int, ok bool) {
 	// A gain of 255 is not available with the larger scale.
 	start := 0
 	if g.top == 255 && scale == 1 {
@@ -269,6 +290,23 @@ func (g *gainSearch) winner(scale int, costs *[16][longLanes]float32) (lane, com
 	return lane, comp, true
 }
 
+var infinite = func() (out [longLanes]float32) {
+	for i := range out {
+		out[i] = float32(math.Inf(1))
+	}
+	return out
+}()
+
+// combineCostsGo adds the costs of three groups of bands, and updates the
+// lowest cost of each lane with the penalty.
+func combineCostsGo(a, b, c *[longLanes]float32, penalty float32, costs, best *[longLanes]float32) {
+	for i := range costs {
+		v := a[i] + b[i] + c[i]
+		costs[i] = v
+		best[i] = min(best[i], v+penalty)
+	}
+}
+
 func (g *gainSearch) long(rows []priceRow) {
 	var first, second, emphasized, last laneSums
 	for i := range 11 {
@@ -283,13 +321,13 @@ func (g *gainSearch) long(rows []priceRow) {
 	var costs [16][longLanes]float32
 	for scale := range 2 {
 		for _, high := range [2]*laneSums{&second, &emphasized} {
+			best := infinite
 			for comp, w := range scaleWidths {
 				a, b, c := &first[scale][w[0]], &high[scale][w[1]], &last[scale][0]
-				for i := range longLanes {
-					costs[comp][i] = a[i] + b[i] + c[i]
-				}
+				combineCosts((*[longLanes]float32)(a[:]), (*[longLanes]float32)(b[:]), (*[longLanes]float32)(c[:]),
+					g.penalty[comp], &costs[comp], &best)
 			}
-			if lane, comp, ok := g.winner(scale, &costs); ok {
+			if lane, comp, ok := g.winner(scale, &costs, &best); ok {
 				g.best = gainChoice{gain: g.top - lane, scale: scale, pre: high == &emphasized, comp: comp}
 			}
 		}
@@ -318,7 +356,13 @@ func (g *gainSearch) short(rows []priceRow) {
 		}
 	}
 	for scale := range 2 {
-		if lane, comp, ok := g.winner(scale, &costs[scale]); ok {
+		best := costs[scale][0]
+		for c := 1; c < 16; c++ {
+			for i, v := range costs[scale][c] {
+				best[i] = min(best[i], v+g.penalty[c])
+			}
+		}
+		if lane, comp, ok := g.winner(scale, &costs[scale], &best); ok {
 			g.best = gainChoice{gain: g.top - lane, scale: scale, comp: comp}
 			for w := range 3 {
 				g.best.sub[w] = sub[w][scale][comp][lane]
@@ -425,20 +469,24 @@ func (u *unitTable) trial(lambda float32, scratch *[maxBands]priceRow, out *tria
 				}
 			}
 		}
-		c := &bands[b].candidates[row.options[k]]
-		out.selections[b] = c.selection
-		out.distortion += c.distortion
-		out.bits += int(c.bits)
+		i, c := bands[b].cheapest(k, lambda), &bands[b].candidates
+		out.selections[b] = c.selections[i]
+		out.distortion += c.distortion[i]
+		out.bits += int(c.bits[i])
 	}
 }
 
 // trialAt selects parameters at a price and estimates their cost.
 func (f *quantFrame) trialAt(price float64) *trialFrame {
 	lambda := float32(math.Exp2(price))
-	var scratch [maxBands]priceRow
 	out := &trialFrame{price: price, count: f.tables.count}
-	for i := range f.tables.all() {
-		f.tables.units[i].trial(lambda, &scratch, &out.units[i])
+	f.helper.split(out.count, func(start, end int) {
+		var scratch [maxBands]priceRow
+		for i := start; i < end; i++ {
+			f.tables.units[i].trial(lambda, &scratch, &out.units[i])
+		}
+	})
+	for i := range out.count {
 		out.distortion += out.units[i].distortion
 	}
 	return out

@@ -191,9 +191,7 @@ func (m *model) decide(offset int, d *blockDecision) {
 			now.sideFraction = side / (mid + side)
 		}
 	}
-	for ch := range count {
-		m.long.mask(bins[ch][:], m.maskScale, &m.history[ch], m.previous, &m.partitions[ch])
-	}
+	m.long.mask(bins[:count], m.maskScale, m.history, m.previous, m.partitions)
 	scale := float32(m.hearing.adjust * pow32(10, float32(0.1*m.profile.offset)))
 	if !short && n == 2 {
 		m.long.stereo(m.partitions, m.profile.msfix, scale)
@@ -204,9 +202,7 @@ func (m *model) decide(offset int, d *blockDecision) {
 	if short {
 		for w := range 3 {
 			bins := m.fftShort.energy(pcm, 192*(w+1))
-			for ch := range count {
-				m.short.mask(bins[ch][:], m.maskScale, nil, blockLong, &m.partitions[ch])
-			}
+			m.short.mask(bins[:count], m.maskScale, nil, blockLong, m.partitions)
 			if n == 2 {
 				m.short.stereo(m.partitions, m.profile.msfix, scale)
 			}

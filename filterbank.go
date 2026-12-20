@@ -51,42 +51,67 @@ func (f *filterbank) analyze(pcm []float32, channel, stride int, out *subbands) 
 	}
 }
 
+// tapColumns holds the first sixteen columns of windowTaps as rows. The last
+// lane is not used.
+var tapColumns = func() (out [16][16]float32) {
+	for r := range windowTaps {
+		for i := range out {
+			out[i][r] = windowTaps[r][i]
+		}
+	}
+	return out
+}()
+
+// windowSumsGo computes the two sums of the first fifteen symmetric pairs.
+func windowSumsGo(x *[512]float32, s, t *[16]float32) {
+	// The inner loop covers independent sums, so the processor can overlap
+	// their operations.
+	*s, *t = [16]float32{}, [16]float32{}
+	for i := range 8 {
+		w := &tapColumns[i]
+		for r := range 15 {
+			s[r] = fma32(x[(r+64*i)&511], w[r], s[r])
+			t[r] = fma32(x[(510-r-64*i)&511], w[r], t[r])
+		}
+	}
+	for i := range 8 {
+		w := &tapColumns[8+i]
+		for r := range 15 {
+			s[r] = fma32(x[(30-r+64*i)&511], w[r], s[r])
+			t[r] = fma32(-x[(480+r-64*i)&511], w[r], t[r])
+		}
+	}
+}
+
 // polyphase uses the symmetry of the 512-tap window to pair its sums.
 func polyphase(x *[512]float32, out *[32]float32) {
 	var a [32]float32
+	var s, t [16]float32
+	windowSums(x, &s, &t)
 	for r := range 15 {
 		w := &windowTaps[r]
-		var s, t float32
-		for i := range 8 {
-			s = fma32(x[(r+64*i)&511], w[i], s)
-			t = fma32(x[(510-r-64*i)&511], w[i], t)
-		}
-		for i := range 8 {
-			s = fma32(x[(30-r+64*i)&511], w[8+i], s)
-			t = fma32(-x[(480+r-64*i)&511], w[8+i], t)
-		}
-		s = float32(s * w[16])
-		a[2*r] = t + s
-		a[2*r+1] = float32((t - s) * w[17])
+		u := float32(s[r] * w[16])
+		a[2*r] = t[r] + u
+		a[2*r+1] = float32((t[r] - u) * w[17])
 	}
 
-	t := float32(x[255] * centerTaps[0])
+	v := float32(x[255] * centerTaps[0])
 	for i := 1; i < 8; i++ {
 		right := x[255+32*i]
 		if i%2 != 0 {
 			right = -right
 		}
-		t = fma32(x[255-32*i]+right, centerTaps[i], t)
+		v = fma32(x[255-32*i]+right, centerTaps[i], v)
 	}
-	var s float32
+	var u float32
 	for i := range 4 {
-		s = fma32(x[239-64*i], centerTaps[i+8], s)
+		u = fma32(x[239-64*i], centerTaps[i+8], u)
 	}
 	for i := range 3 {
-		s = fma32(-x[303+64*i], centerTaps[i+12], s)
+		u = fma32(-x[303+64*i], centerTaps[i+12], u)
 	}
-	s -= x[495]
-	u, v := s-t, s+t
+	u -= x[495]
+	u, v = u-v, u+v
 	even, odd := a[14], a[15]-a[14]
 	a[31] = v + even
 	a[30] = u + odd

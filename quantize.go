@@ -59,6 +59,9 @@ type quantFrame struct {
 	center   float64
 	floor    float64
 	mainBits int
+	helper   *helper
+	// priced is called before the polishing, when the price is final.
+	priced func(price float64)
 }
 
 // calibration corrects the estimates of the next frames.

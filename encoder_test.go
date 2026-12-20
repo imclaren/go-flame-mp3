@@ -120,6 +120,26 @@ func TestParallelMatchesSerial(t *testing.T) {
 	}
 }
 
+// TestSimultaneousEncoders runs enough encoders to make them stop and start
+// the use of their helpers.
+func TestSimultaneousEncoders(t *testing.T) {
+	c := mustConfig(t, 44100, Stereo, 96)
+	pcm := testSignal(400000, 2)
+	want := encode(t, NewEncoder, c, pcm, 4096)
+	for i := range 8 {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			if !bytes.Equal(encode(t, NewParallelEncoder, c, pcm[:len(pcm)-2*4096*i], 4096),
+				encode(t, NewEncoder, c, pcm[:len(pcm)-2*4096*i], 4096)) {
+				t.Error("The outputs differ.")
+			}
+		})
+	}
+	if !bytes.Equal(encode(t, NewParallelEncoder, c, pcm, 4096), want) {
+		t.Error("The outputs differ.")
+	}
+}
+
 func TestBlockSizesDoNotMatter(t *testing.T) {
 	for _, rate := range []int{44100, 96000} {
 		c := mustConfig(t, rate, Stereo, 96)

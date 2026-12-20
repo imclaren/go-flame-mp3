@@ -260,26 +260,28 @@ func (s *layoutSuffix) layout(first, second tableChoice, splits, regions [2]int)
 
 // regionRule orders the maxima of bands by family and then by the number of
 // escape bits. The rule of a region is the largest rule of its bands.
-type regionRule struct{ family, need uint8 }
+// The family is in the high byte, so that the comparison of two rules is a
+// comparison of integers.
+type regionRule uint32
 
-func (r regionRule) max(o regionRule) regionRule {
-	if o.family > r.family || (o.family == r.family && o.need > r.need) {
-		return o
-	}
-	return r
+func newRegionRule(peak int) regionRule {
+	return regionRule(huffFamily(peak)<<8 | escapeNeed(peak))
 }
+
+func (r regionRule) family() int { return int(r >> 8 & 7) }
+func (r regionRule) need() int   { return int(r & 15) }
 
 func (r regionRule) bits(sum uint64) int {
 	a, b, c := int(uint16(sum)), int(uint16(sum>>16)), int(sum>>32)
-	if r.family == escapeFamily {
-		e := &escapeWidths[r.need]
+	if r.family() == escapeFamily {
+		e := &escapeWidths[r.need()]
 		return min(a+c*e.li, b+c*e.lj)
 	}
 	return min(a, b, c)
 }
 
 func (r regionRule) choose(sum uint64) tableChoice {
-	return chooseTable(sum, int(r.family), int(r.need))
+	return chooseTable(sum, r.family(), r.need())
 }
 
 // regionCosts holds the running cost of every family at each band edge. A
@@ -321,7 +323,7 @@ func (c *regionCosts) init(x []uint16, edges []int) {
 			t2 += w[2]
 			t3 += w[3]
 		}
-		c.rules[i] = regionRule{uint8(huffFamily(int(peak))), uint8(escapeNeed(int(peak)))}
+		c.rules[i] = newRegionRule(int(peak))
 		s := &c.sums[i+1]
 		s[0] = 0
 		s[1] = (t0 & 4095) * 0x000100010001
@@ -334,19 +336,19 @@ func (c *regionCosts) init(x []uint16, edges []int) {
 	}
 }
 
-func (c *regionCosts) sum(start, end int, family uint8) uint64 {
+func (c *regionCosts) sum(start, end, family int) uint64 {
 	return c.sums[end][family&7] - c.sums[start][family&7]
 }
 
 func (c *regionCosts) bits(start, end int, r regionRule) int {
-	return r.bits(c.sum(start, end, r.family))
+	return r.bits(c.sum(start, end, r.family()))
 }
 
 // rule returns the largest rule of a range of bands.
 func (c *regionCosts) rule(start, end int) regionRule {
 	var r regionRule
 	for _, o := range c.rules[start:end] {
-		r = r.max(o)
+		r = max(r, o)
 	}
 	return r
 }
@@ -471,15 +473,15 @@ func layoutAt(x *[576]uint16, block blockType, edges []int, big, end int) huffLa
 	minTail[n] = 1 << 30
 	var rule regionRule
 	for k := n - 1; k >= 2; k-- {
-		rule = rule.max(costs.rules[k])
-		sum := costs.sum(k, n, rule.family)
+		rule = max(rule, costs.rules[k])
+		sum := costs.sum(k, n, rule.family())
 		bits := rule.bits(sum) + normal.tail.bits
 		// Ties keep the initial split with the tail that is not shifted.
 		if k == j {
 			best = bits
 		}
 		if hasAlternate && edges[k] < alternate.big {
-			removed := families[rule.family&7][lastPair]
+			removed := families[rule.family()][lastPair]
 			if other := rule.bits(sum-removed) + alternate.tail.bits; other < bits {
 				shifted[k] = true
 				bits = other
@@ -495,7 +497,7 @@ func layoutAt(x *[576]uint16, block blockType, edges []int, big, end int) huffLa
 	// tail is not always monotone, so an exhaustive search could differ.
 	var prefixRule regionRule
 	for i := 1; i < min(n-1, 17); i++ {
-		prefixRule = prefixRule.max(costs.rules[i-1])
+		prefixRule = max(prefixRule, costs.rules[i-1])
 		prefix := costs.bits(0, i, prefixRule)
 		if prefix+minTail[n-1] >= best {
 			break
@@ -506,7 +508,7 @@ func layoutAt(x *[576]uint16, block blockType, edges []int, big, end int) huffLa
 		}
 		var middleRule regionRule
 		for j := i + 1; j <= last; j++ {
-			middleRule = middleRule.max(costs.rules[j-1])
+			middleRule = max(middleRule, costs.rules[j-1])
 			middle := costs.bits(i, j, middleRule)
 			if prefix+middle+minTail[last] >= best {
 				break
@@ -523,14 +525,14 @@ func layoutAt(x *[576]uint16, block blockType, edges []int, big, end int) huffLa
 	}
 	if wj < n {
 		r := costs.rule(wj, n)
-		sum := costs.sum(wj, n, r.family)
+		sum := costs.sum(wj, n, r.family())
 		if alt {
-			sum -= families[r.family&7][lastPair]
+			sum -= families[r.family()][lastPair]
 		}
 		suffix.last = r.choose(sum)
 	}
 	return suffix.layout(
-		wr.choose(costs.sum(0, wi, wr.family)), ws.choose(costs.sum(wi, wj, ws.family)),
+		wr.choose(costs.sum(0, wi, wr.family())), ws.choose(costs.sum(wi, wj, ws.family())),
 		[2]int{min(edges[wi], big), min(edges[wj], big)}, [2]int{wi - 1, wj - wi - 1})
 }
 

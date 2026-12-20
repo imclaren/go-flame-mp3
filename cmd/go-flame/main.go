@@ -19,7 +19,7 @@ import (
 	flame "github.com/imclaren/go-flame"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 const help = `go-flame encodes WAV or raw PCM data to constant-bitrate MP3.
 

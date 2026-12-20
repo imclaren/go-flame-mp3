@@ -217,6 +217,7 @@ func (s *solver) quantize(f *quantFrame, mode stereoMode, p plan, available int)
 			budget.available -= 32
 			budget.future = budget.future[min(budget.cap(), 4):]
 			trial = *s
+			f.helper.wait()
 			if q, err = trial.solve(f, mode, budget); err != nil {
 				return nil, err
 			}
@@ -255,6 +256,9 @@ func (s *solver) solve(f *quantFrame, mode stereoMode, budget frameCost) (*quant
 		}
 	} else if best.distortion > 1e-12 {
 		best = f.adjust(best, mode, &budget, floor)
+	}
+	if f.priced != nil {
+		f.priced(best.price)
 	}
 	f.polish(best, mode, budget.available, budget.future)
 	return best, nil

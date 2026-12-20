@@ -109,8 +109,8 @@ func (p *quantProfile) blended(m *bandMetric, noise, energy float32) float32 {
 
 const (
 	maxSteps = 64
-	// prefixSteps limits the steps that a worker computes before it knows
-	// the price.
+	// prefixSteps limits the steps that a worker computes when it cannot
+	// estimate the price.
 	prefixSteps = 21
 	// maxBandLines is the width of the widest band, the last at 48 kHz.
 	maxBandLines = 192
@@ -194,10 +194,26 @@ type selection struct {
 	rounding rounding
 }
 
-type candidate struct {
-	distortion, penalty float32
-	bits                uint16
-	selection
+// candidates holds the quantized versions of a band. Each property has its
+// own slice, so that vector code can load it. The bits are integers.
+type candidates struct {
+	distortion, penalty, bits []float32
+	selections                []selection
+}
+
+func (c *candidates) len() int { return len(c.distortion) }
+
+func (c *candidates) add(distortion, penalty float32, bits uint16, s selection) {
+	c.distortion = append(c.distortion, distortion)
+	c.penalty = append(c.penalty, penalty)
+	c.bits = append(c.bits, float32(bits))
+	c.selections = append(c.selections, s)
+}
+
+func (c *candidates) truncate(n int) { *c = c.slice(0, n) }
+
+func (c *candidates) slice(start, end int) candidates {
+	return candidates{c.distortion[start:end], c.penalty[start:end], c.bits[start:end], c.selections[start:end]}
 }
 
 // bandTable holds the candidates of one band for a range of steps.
@@ -212,7 +228,7 @@ type bandTable struct {
 	zero                      int
 	airEnergy                 float32
 	// candidates are in step order, with up to three for each step.
-	candidates []candidate
+	candidates candidates
 	ends       [maxSteps]uint8
 	peak       float32
 	canExtend  bool
@@ -279,11 +295,12 @@ func (t *bandTable) prepare(in *bandInput, p *quantProfile) error {
 		t.metric.penalty = in.holeCost
 	}
 	t.peak = sqrt32(float32(peak * sqrt32(peak)))
-	silence := candidate{distortion: p.distortion(&t.metric, energy), penalty: t.metric.penalty}
-	if !(silence.distortion <= math.MaxFloat32) {
+	silence := p.distortion(&t.metric, energy)
+	if !(silence <= math.MaxFloat32) {
 		return errSpectrum
 	}
-	t.candidates = append(t.candidates[:0], silence)
+	t.candidates.truncate(0)
+	t.candidates.add(silence, t.metric.penalty, 0, selection{})
 	t.airEnergy = float32(p.airTarget * energy)
 	t.ends[0] = 1
 	t.active = 1
@@ -321,40 +338,45 @@ func (t *bandTable) normalBits(s int) (int, bool) {
 		return 0, false
 	}
 	if k == 0 {
-		return int(t.candidates[0].bits), true
+		return int(t.candidates.bits[0]), true
 	}
-	return int(t.candidates[t.ends[k-1]].bits), true
+	return int(t.candidates.bits[t.ends[k-1]]), true
 }
 
 // cost returns the price of a candidate. The hole penalty has a price of its
 // own, which is limited by cap.
-func (t *bandTable) cost(c *candidate, lambda float32) float32 {
-	b := float32(c.bits)
+func (t *bandTable) cost(i int, lambda float32) float32 {
+	b, distortion := t.candidates.bits[i], t.candidates.distortion[i]
 	if t.metric.penalty == 0 {
-		return fma32(lambda, b, c.distortion)
+		return fma32(lambda, b, distortion)
 	}
 	lp := min(lambda, t.cap)
-	return fma32(lp, b+c.penalty, fma32(lambda-lp, b, c.distortion))
+	return fma32(lp, b+t.candidates.penalty[i], fma32(lambda-lp, b, distortion))
 }
 
 // extend adds steps until two of them cost less than the price.
 func (t *bandTable) extend(price float32, p *quantProfile) { t.build(price, p, nil, 0) }
 
-// precompute adds steps before the price is known. It records the waveform
-// distortion, which decides where the table would have stopped.
-func (t *bandTable) precompute(p *quantProfile, waveform *[prefixSteps]float32) {
-	t.build(0, p, waveform, 0)
+// waveform holds the distortion of the waveform at each step, which decides
+// where a table stops at any price.
+type waveform [maxSteps]float32
+
+// precompute adds steps before the price is known. An estimate that is too
+// high leaves steps for selectDepth to add, and one that is too low adds
+// steps that selectDepth removes. Zero means that there is no estimate.
+func (t *bandTable) precompute(estimate float32, p *quantProfile, w *waveform) {
+	t.build(estimate, p, w, 0)
 }
 
 // selectDepth shortens or extends a precomputed table to suit the price.
-func (t *bandTable) selectDepth(price float32, waveform *[prefixSteps]float32, p *quantProfile) {
+func (t *bandTable) selectDepth(price float32, w *waveform, p *quantProfile) {
 	depth := t.active
-	if t.metric.penalty == 0 && t.candidates[0].distortion < price {
+	if t.metric.penalty == 0 && t.candidates.distortion[0] < price {
 		depth = 1
 	} else {
 		below := 0
 		for k := 1; k < t.active; k++ {
-			if waveform[k] < price {
+			if w[k] < price {
 				if below++; below == 2 {
 					depth = k + 1
 					break
@@ -368,7 +390,7 @@ func (t *bandTable) selectDepth(price float32, waveform *[prefixSteps]float32, p
 	}
 	if depth < t.active {
 		t.active = depth
-		t.candidates = t.candidates[:t.ends[depth-1]]
+		t.candidates.truncate(int(t.ends[depth-1]))
 		t.canExtend = true
 	}
 }
@@ -379,29 +401,30 @@ func (t *bandTable) scaleHoleCost(scale float32) {
 	}
 	t.holeCost = float32(t.holeCost * scale)
 	t.metric.penalty = float32(t.metric.penalty * scale)
-	for i := range t.candidates {
+	for i, v := range t.candidates.penalty {
 		// FLAME stores the sum of the bits and the penalty.
-		c := &t.candidates[i]
-		b := float32(c.bits)
-		c.penalty = (b + float32(scale*((b+c.penalty)-b))) - b
+		b := t.candidates.bits[i]
+		t.candidates.penalty[i] = (b + float32(scale*((b+v)-b))) - b
 	}
 }
 
-func (t *bandTable) build(price float32, p *quantProfile, record *[prefixSteps]float32, below int) {
+func (t *bandTable) build(price float32, p *quantProfile, record *waveform, below int) {
 	m := &t.metric
-	if !t.canExtend || (t.active == 1 && m.penalty == 0 && t.candidates[0].distortion < price) {
+	if !t.canExtend || (t.active == 1 && m.penalty == 0 && t.candidates.distortion[0] < price) {
 		return
 	}
 	// Invert the price once for each band, to reject values far from the
 	// cutoff. The guard of one percent is wider than any rounding error.
 	// NaN limits select the exact comparison.
 	lower, upper := float32(math.NaN()), float32(math.NaN())
-	if m.blend != 0 {
-		if limit := price / m.weight; limit >= 1e-20 && limit <= 1e20 {
-			stop := fastPow(limit, 1/p.exponent(limit))
-			lower, upper = float32(stop*0.99), float32(stop*1.01)
-		}
+	if limit := price / m.weight; limit >= 1e-20 && limit <= 1e20 {
+		stop := fastPow(limit, 1/p.exponent(limit))
+		lower, upper = float32(stop*0.99), float32(stop*1.01)
 	}
+	// The candidates hold the noise and the energy until the end, when
+	// measure converts all of them together.
+	first := t.candidates.len()
+	start := t.active
 	firstAir := 14
 	if t.short {
 		firstAir = 27
@@ -421,17 +444,9 @@ func (t *bandTable) build(price float32, p *quantProfile, record *[prefixSteps]f
 		adjust := roundAdjust[uint32(bound)&8191]
 		peak, widePeak := int(bound+adjust), int(fma32(0.75, adjust, bound))
 		normal, wide, hasWide := t.score(step, inv, peak, widePeak, trim, needEnergy)
-		distortion := float32(math.NaN())
-		if m.blend == 0 {
-			distortion = p.distortion(m, normal.noise)
-			t.candidates = append(t.candidates, candidate{
-				distortion, p.penalty(m, normal.energy), normal.bits, selection{uint8(k), roundNormal},
-			})
-		} else {
-			t.add(p, normal, k, roundNormal)
-		}
+		t.add(normal, k, roundNormal)
 		if hasWide {
-			t.add(p, wide, k, roundWide)
+			t.add(wide, k, roundWide)
 		}
 		if air && peak <= 1 && normal.energy < float32(m.energy*0.90) {
 			skip := peak == 1 && (!t.short || !t.last) &&
@@ -451,49 +466,61 @@ func (t *bandTable) build(price float32, p *quantProfile, record *[prefixSteps]f
 					if changed {
 						kind = roundFill
 					}
-					t.add(p, t.scoreFilled(q, step), k, kind)
+					t.add(t.scoreFilled(q, step), k, kind)
 				}
 			}
 		}
-		t.ends[k] = uint8(len(t.candidates))
+		t.ends[k] = uint8(t.candidates.len())
 		t.active = k + 1
 		// The stop test always uses the distortion of the waveform.
 		if record != nil {
 			if m.blend != 0 {
-				distortion = p.distortion(m, normal.noise)
+				record[k] = p.distortion(m, normal.noise)
 			}
-			record[k] = distortion
-			if t.active == len(record) {
+			if price == 0 && t.active == prefixSteps {
 				t.canExtend = normal.noise >= fine && t.hasNext()
-				return
+				break
 			}
+		}
+		var cheap bool
+		if x := float32(normal.noise * m.invMask); x < lower || x > upper {
+			cheap = x < lower
 		} else {
-			var cheap bool
-			if m.blend == 0 {
-				cheap = distortion < price
-			} else if x := float32(normal.noise * m.invMask); x < lower || x > upper {
-				cheap = x < lower
-			} else {
-				cheap = p.distortion(m, normal.noise) < price
-			}
-			if cheap {
-				if below++; below == 2 {
-					t.canExtend = normal.noise >= fine && t.hasNext()
-					return
-				}
+			cheap = p.distortion(m, normal.noise) < price
+		}
+		if cheap {
+			if below++; below == 2 {
+				t.canExtend = normal.noise >= fine && t.hasNext()
+				break
 			}
 		}
 		if normal.noise < fine {
-			return
+			break
+		}
+	}
+	measureCandidates(p, m, t.candidates.distortion[first:], t.candidates.penalty[first:])
+	if record != nil && m.blend == 0 {
+		// Without an envelope the normal candidate, which is the first of
+		// its step, has the distortion of the waveform.
+		for k := start; k < t.active; k++ {
+			record[k] = t.candidates.distortion[t.ends[k-1]]
 		}
 	}
 }
 
-func (t *bandTable) add(p *quantProfile, s bandScore, k int, r rounding) {
-	m := &t.metric
-	t.candidates = append(t.candidates, candidate{
-		p.distortion(m, p.blended(m, s.noise, s.energy)), p.penalty(m, s.energy), s.bits, selection{uint8(k), r},
-	})
+// add stores the noise and the energy in place of the final measures.
+func (t *bandTable) add(s bandScore, k int, r rounding) {
+	t.candidates.add(s.noise, s.energy, s.bits, selection{uint8(k), r})
+}
+
+// measureCandidatesGo replaces each noise by a distortion and each energy by
+// a penalty.
+func measureCandidatesGo(p *quantProfile, m *bandMetric, noise, energy []float32) {
+	energy = energy[:len(noise)]
+	for i, v := range noise {
+		noise[i] = p.distortion(m, p.blended(m, v, energy[i]))
+		energy[i] = p.penalty(m, energy[i])
+	}
 }
 
 // quantizeLines writes signed values for normal or wide rounding.
@@ -568,11 +595,9 @@ func (t *bandTable) fillQuads(q []uint16, threshold, target float32) bool {
 	if need <= 0 {
 		return false
 	}
-	type entry struct {
-		score float32
-		line  int
-	}
-	var entries [maxBandLines]entry
+	// The scores are finite and not negative, so their bits have the order
+	// of the scores. The line in the low word makes ties select the last line.
+	var entries [maxBandLines]uint64
 	count := 0
 	var empty uint64
 	offset := t.start % 4
@@ -610,36 +635,35 @@ func (t *bandTable) fillQuads(q []uint16, threshold, target float32) bool {
 			default:
 				score = float32(x * 4.75)
 			}
-			entries[count] = entry{float32(score * dither), j}
+			entries[count] = uint64(math.Float32bits(float32(score*dither)))<<32 | uint64(j)
 			count++
 		}
 		i = end
 	}
 	if count <= need {
 		for _, e := range entries[:count] {
-			q[e.line] = 1
+			q[uint32(e)] = 1
 		}
 		return count != 0
 	}
 	for range need {
-		// Ties select the last line.
-		best := 0
-		for i := 1; i < count; i++ {
-			a, b := &entries[i], &entries[best]
-			if a.score > b.score || (a.score == b.score && a.line > b.line) {
-				best = i
+		best, top := 0, uint64(0)
+		for i, e := range entries[:count] {
+			if e > top {
+				best, top = i, e
 			}
 		}
-		line := entries[best].line
+		line := int(uint32(top))
 		q[line] = 1
 		count--
 		entries[best] = entries[count]
 		group := (offset + line) / 4
 		if empty&(1<<group) != 0 {
 			empty &^= 1 << group
-			for i := range entries[:count] {
-				if (offset+entries[i].line)/4 == group {
-					entries[i].score = float32(entries[i].score * 4)
+			for i, e := range entries[:count] {
+				if (offset+int(uint32(e)))/4 == group {
+					score := float32(math.Float32frombits(uint32(e>>32)) * 4)
+					entries[i] = uint64(math.Float32bits(score))<<32 | e&0xffffffff
 				}
 			}
 		}

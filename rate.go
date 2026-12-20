@@ -4,7 +4,10 @@
 
 package flame
 
-import "math"
+import (
+	"math"
+	"math/bits"
+)
 
 // extendTables adds steps down to a price. It reports whether any table
 // could still grow.
@@ -30,16 +33,14 @@ func (f *frameTables) estimate(price float64) (bits int, distortion float32) {
 		bands := f.units[i].bands()
 		for b := range bands {
 			t := &bands[b]
-			best := &t.candidates[0]
-			cost := t.cost(best, lambda)
-			for j := 1; j < len(t.candidates); j++ {
-				c := &t.candidates[j]
-				if v := t.cost(c, lambda); v < cost {
-					best, cost = c, v
+			best, cost := 0, t.cost(0, lambda)
+			for j := 1; j < t.candidates.len(); j++ {
+				if v := t.cost(j, lambda); v < cost {
+					best, cost = j, v
 				}
 			}
-			bits += int(best.bits)
-			distortion += best.distortion
+			bits += int(t.candidates.bits[best])
+			distortion += t.candidates.distortion[best]
 		}
 	}
 	return bits, distortion
@@ -72,18 +73,19 @@ const (
 	batchUp     = 8
 	batchDown   = 6
 	batchCenter = batchUp + batchDown
-	batchLanes  = batchCenter + 1
+	batchLanes  = 16
 )
 
 // batchTotals holds the estimates for a batch of prices. The last
-// lane holds the centre.
+// two lanes hold the centre.
 type batchTotals struct {
 	bits       [batchLanes]uint32
 	distortion [batchLanes]float32
 }
 
-// batchPrices holds a price, its part up to the cap, and the rest.
-type batchPrices struct{ lambda, lp, delta [batchLanes]float32 }
+// batchPrices holds a price, its part up to the cap, and the rest. The array
+// zero is the rest for a band without a cap.
+type batchPrices struct{ lambda, lp, delta, zero [batchLanes]float32 }
 
 func (f *frameTables) estimateBatch(center float64, limit float32) *batchTotals {
 	var prices batchPrices
@@ -105,49 +107,56 @@ func (f *frameTables) estimateBatch(center float64, limit float32) *batchTotals 
 		for b := range bands {
 			t := &bands[b]
 			capped := t.metric.penalty != 0 && prices.lambda[batchUp-1] > limit
-			batchBand(&prices, t.candidates, capped, out)
+			batchBand(&prices, &t.candidates, capped, out)
 		}
 	}
 	return out
 }
 
-// batchBand adds the best candidate of one band at each price of a batch.
-func batchBand(p *batchPrices, c []candidate, capped bool, out *batchTotals) {
-	// The best candidate changes little between neighbouring prices, so the
-	// search starts from the last one. The first of equal costs wins, as in
-	// a search from the beginning.
-	best := 0
-	for j := range batchLanes {
-		lambda, lp, delta := p.lambda[j], p.lp[j], p.delta[j]
-		if !capped {
-			lp, delta = lambda, 0
-		}
-		start := &c[best]
-		b := float32(start.bits)
-		cost := start.distortion
+// batchBandGo adds the best candidate of one band at each price of a batch.
+func batchBandGo(p *batchPrices, c *candidates, capped bool, out *batchTotals) {
+	// The costs are not negative, so their bits have the order of the costs.
+	// With the index in the low word, the smallest key belongs to the first of
+	// the cheapest candidates. This needs no branches, which the processor
+	// would often predict wrongly.
+	distortion := c.distortion
+	penalty, size := c.penalty[:len(distortion)], c.bits[:len(distortion)]
+	for j := 0; j < batchLanes; j += 2 {
+		lp0, lp1 := p.lambda[j], p.lambda[j+1]
+		best0, best1 := uint64(math.MaxUint64), uint64(math.MaxUint64)
 		if capped {
-			cost = fma32(delta, b, cost)
-		}
-		cost = fma32(lp, b+start.penalty, cost)
-		if capped {
-			for i := range c {
-				b := float32(c[i].bits)
-				v := fma32(lp, b+c[i].penalty, fma32(delta, b, c[i].distortion))
-				if v <= cost && (v < cost || i < best) {
-					best, cost = i, v
-				}
+			lp0, lp1 = p.lp[j], p.lp[j+1]
+			delta0, delta1 := p.delta[j], p.delta[j+1]
+			for i, d := range distortion {
+				b := size[i]
+				sum := b + penalty[i]
+				best0 = minKey(best0, costKey(fma32(lp0, sum, fma32(delta0, b, d)), i))
+				best1 = minKey(best1, costKey(fma32(lp1, sum, fma32(delta1, b, d)), i))
 			}
 		} else {
-			for i := range c {
-				v := fma32(lp, float32(c[i].bits)+c[i].penalty, c[i].distortion)
-				if v <= cost && (v < cost || i < best) {
-					best, cost = i, v
-				}
+			for i, d := range distortion {
+				sum := size[i] + penalty[i]
+				best0 = minKey(best0, costKey(fma32(lp0, sum, d), i))
+				best1 = minKey(best1, costKey(fma32(lp1, sum, d), i))
 			}
 		}
-		out.bits[j] += uint32(c[best].bits)
-		out.distortion[j] += c[best].distortion
+		i0, i1 := uint32(best0), uint32(best1)
+		out.bits[j] += uint32(size[i0])
+		out.bits[j+1] += uint32(size[i1])
+		out.distortion[j] += distortion[i0]
+		out.distortion[j+1] += distortion[i1]
 	}
+}
+
+// minKey returns the smaller key. The compiler can turn the function min into
+// a branch, but not this calculation.
+func minKey(a, b uint64) uint64 {
+	d, borrow := bits.Sub64(a, b, 0)
+	return b + d&-borrow
+}
+
+func costKey(cost float32, i int) uint64 {
+	return uint64(math.Float32bits(cost))<<32 | uint64(uint32(i))
 }
 
 func (c *calibration) point(bits int, distortion float32, round bool) (ratePoint, error) {

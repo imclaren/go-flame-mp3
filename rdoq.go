@@ -29,7 +29,7 @@ func (p *quantProfile) measure(t *bandTable, lines []int16, step float32) bandSt
 			return p.state(t, t.metric.energy, 0)
 		}
 		// The silent candidate already holds this distortion.
-		s := bandState{noise: t.metric.energy, distortion: t.candidates[0].distortion}
+		s := bandState{noise: t.metric.energy, distortion: t.candidates.distortion[0]}
 		if !p.side {
 			s.penalty = t.metric.penalty
 		}
@@ -546,26 +546,28 @@ func (r *refiner) refine(u *quantizedUnit, layout huffLayout, table *unitTable, 
 
 // realize turns a trial into an exact frame and refines its coefficients.
 func (f *quantFrame) realize(t *trialFrame, mode stereoMode) *quantizedFrame {
-	p := newQuantProfile(f.config)
 	lambda := exp2f(t.price)
 	edges := f.config.bandEdges(false)
 	out := &quantizedFrame{price: t.price, count: t.count}
-	var r refiner
-	var q [576]uint16
-	for i := range t.count {
-		u := &out.units[i]
-		t.units[i].realize(&f.tables.units[i], u)
-		magnitudes(&u.lines, &q)
-		layout := findLayout(&q, u.block, edges)
-		u.bits = scaleBits(u.block == blockShort, int(u.compress)) + layout.bits
-		out.layouts[i] = layout
-		if u.block == blockShort && u.bits > maxUnitBits {
-			out.layouts[i] = huffLayout{}
-			continue
+	f.helper.split(t.count, func(start, end int) {
+		p := newQuantProfile(f.config)
+		var r refiner
+		var q [576]uint16
+		for i := start; i < end; i++ {
+			u := &out.units[i]
+			t.units[i].realize(&f.tables.units[i], u)
+			magnitudes(&u.lines, &q)
+			layout := findLayout(&q, u.block, edges)
+			u.bits = scaleBits(u.block == blockShort, int(u.compress)) + layout.bits
+			out.layouts[i] = layout
+			if u.block == blockShort && u.bits > maxUnitBits {
+				out.layouts[i] = huffLayout{}
+				continue
+			}
+			p.side = mode == modeMidSide && i%2 == 1
+			out.layouts[i] = r.refine(u, layout, &f.tables.units[i], &t.units[i].selections, &p, lambda, edges)
 		}
-		p.side = mode == modeMidSide && i%2 == 1
-		out.layouts[i] = r.refine(u, layout, &f.tables.units[i], &t.units[i].selections, &p, lambda, edges)
-	}
+	})
 	out.total()
 	return out
 }

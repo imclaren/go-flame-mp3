@@ -60,7 +60,7 @@ type partitionLayout struct {
 
 var (
 	tonalFactor  = [9]float32{1, 0.79433, 0.63096, 0.63096, 0.63096, 0.63096, 0.63096, 0.25119, 0.11749}
-	nearDistance = [9]int{2, 2, 2, 1, 1, 1, 0, 0, -1}
+	nearDistance = [9]int32{2, 2, 2, 1, 1, 1, 0, 0, -1}
 	combineEdges = [8]float32{
 		1.154782, 1.3335215, 1.5399265, 1.7782794, 2.053525, 2.3713737, 2.7384195, 3.1622777,
 	}
@@ -97,11 +97,15 @@ func energyAndPeak(v []float32) (sum, peak float32) {
 
 // farMaskers adds two maskers only when they differ by less than 15 dB.
 func farMaskers(x, y float32) float32 {
-	if x < float32(31.622776*y) && y < float32(31.622776*x) {
-		return x + y
+	high, low := max(x, y), min(x, y)
+	if high < float32(31.622776*low) {
+		high = x + y
 	}
-	return max(x, y)
+	return high
 }
+
+// combineLimit is the ratio of 5.6 dB from which maskers add up normally.
+const combineLimit = 3.6517413
 
 // combineMaskers applies the reinforcement of nearby maskers.
 func combineMaskers(x, y float32, radius, distance int) float32 {
@@ -109,7 +113,7 @@ func combineMaskers(x, y float32, radius, distance int) float32 {
 		return farMaskers(x, y)
 	}
 	a, b := max(x, y), min(x, y)
-	if a < float32(3.6517413*b) {
+	if a < float32(combineLimit*b) {
 		i := 0
 		for i < len(combineEdges) && a >= float32(b*combineEdges[i]) {
 			i++
@@ -218,66 +222,109 @@ type partitionMasks [64]mask
 // maskHistory holds the two previous thresholds of each partition.
 type maskHistory [64][2]float32
 
-// mask spreads the energy of one spectrum. A nil history selects the rules
-// for short windows, which have no pre-echo control at this stage.
-func (l *partitionLayout) mask(bins []float32, scale float32, history *maskHistory, block blockType, out *partitionMasks) {
-	var peaks, means [66]float32
-	var energies, weighted [64]float32
-	var radius [64]int
-	var prefix [65]uint32
-	for i := range l.parts {
-		p := &l.parts[i]
-		energies[i], peaks[i+1] = energyAndPeak(bins[p.lo:p.hi])
-		means[i+1] = float32(energies[i] * p.invBins)
+// maskers holds one value for each of up to four channels.
+type maskers [4]float32
+
+// mask spreads the energy of up to four spectra. A nil history selects the
+// rules for short windows, which have no pre-echo control at this stage.
+func (l *partitionLayout) mask(bins [][513]float32, scale float32, history []maskHistory, block blockType, out []partitionMasks) {
+	var peaks, means [66]maskers
+	var energies, weighted [64]maskers
+	var radius [64][4]int32
+	var prefix [65][4]uint32
+	count := min(len(bins), 4)
+	for ch := range count {
+		x := &bins[ch]
+		for i := range l.parts {
+			p := &l.parts[i]
+			energy, peak := energyAndPeak(x[p.lo:p.hi])
+			energies[i][ch], peaks[i+1][ch] = energy, peak
+			means[i+1][ch] = float32(energy * p.invBins)
+		}
 	}
 	for i := range l.parts {
 		p := &l.parts[i]
-		peak := max(peaks[i], peaks[i+1], peaks[i+2])
-		avg := means[i] + means[i+1] + means[i+2]
-		idx := 0
-		if avg > 0 {
-			ratio := float32(20*(float32(peak*p.neighbors)-avg)) / float32(avg*p.span)
-			if ratio >= 8 {
-				idx = 8
-			} else if ratio > 0 {
-				idx = int(ratio)
+		for ch := range count {
+			peak := max(peaks[i][ch], peaks[i+1][ch], peaks[i+2][ch])
+			avg := means[i][ch] + means[i+1][ch] + means[i+2][ch]
+			idx := 0
+			if avg > 0 {
+				ratio := float32(20*(float32(peak*p.neighbors)-avg)) / float32(avg*p.span)
+				if ratio >= 8 {
+					idx = 8
+				} else if ratio > 0 {
+					idx = int(ratio)
+				}
 			}
+			radius[i][ch] = nearDistance[idx]
+			weighted[i][ch] = float32(energies[i][ch] * tonalFactor[idx])
+			prefix[i+1][ch] = prefix[i][ch] + uint32(idx)
 		}
-		radius[i] = nearDistance[idx]
-		weighted[i] = float32(energies[i] * tonalFactor[idx])
-		prefix[i+1] = prefix[i] + uint32(idx)
 	}
 	for i := range l.parts {
 		p := &l.parts[i]
 		end := p.first + len(p.weights)
-		sum := float32(weighted[p.first] * p.weights[0])
-		for k := p.first + 1; k < end; k++ {
-			v := float32(p.weights[k-p.first] * weighted[k])
-			if k < i-2 || k > i+2 {
+		var sums maskers
+		spreadMaskers(p.weights, weighted[p.first:end], i-p.first, count, &radius[i], &sums)
+		for ch := range count {
+			total := prefix[end][ch] - prefix[p.first][ch]
+			avg := float32(0.5 * tonalFactor[(total*p.divide)>>16])
+			t := float32(sums[ch] * avg)
+			energy := energies[i][ch]
+			if history != nil {
+				h := &history[ch][i]
+				prev, older := h[0], h[1]
+				*h = [2]float32{t, prev}
+				if prev > 0 {
+					t = min(t, float32(2*prev))
+				} else if block == blockShort {
+					t = min(t, float32(energy*0.3))
+				}
+				if block == blockLong && older > 0 {
+					t = min(t, float32(16*older))
+				}
+			}
+			t = min(t, float32(float32(peaks[i+1][ch]*p.min)*avg), energy)
+			out[ch][i] = mask{energy, float32(t * float32(p.lower*scale))}
+		}
+	}
+}
+
+// spreadMaskersGo adds the weighted maskers of each channel in order. The
+// masker at the index self belongs to the partition itself. The radius is the
+// distance up to which nearby maskers reinforce each other.
+func spreadMaskersGo(weights []float32, m []maskers, self, channels int, radius *[4]int32, out *maskers) {
+	m = m[:len(weights)]
+	if channels == 1 {
+		sum := float32(weights[0] * m[0][0])
+		for k := 1; k < len(m); k++ {
+			v := float32(weights[k] * m[k][0])
+			if distance := max(self-k, k-self); distance > 2 {
 				sum = farMaskers(sum, v)
 			} else {
-				sum = combineMaskers(sum, v, radius[i], max(i-k, k-i))
+				sum = combineMaskers(sum, v, int(radius[0]), distance)
 			}
 		}
-		total := prefix[end] - prefix[p.first]
-		avg := float32(0.5 * tonalFactor[(total*p.divide)>>16])
-		t := float32(sum * avg)
-		energy := energies[i]
-		if history != nil {
-			prev, older := history[i][0], history[i][1]
-			history[i] = [2]float32{t, prev}
-			if prev > 0 {
-				t = min(t, float32(2*prev))
-			} else if block == blockShort {
-				t = min(t, float32(energy*0.3))
-			}
-			if block == blockLong && older > 0 {
-				t = min(t, float32(16*older))
-			}
-		}
-		t = min(t, float32(float32(peaks[i+1]*p.min)*avg), energy)
-		out[i] = mask{energy, float32(t * float32(p.lower*scale))}
+		out[0] = sum
+		return
 	}
+	// The channels do not depend on each other, so the processor can overlap
+	// their operations.
+	w, x := weights[0], &m[0]
+	a, b, c, d := float32(w*x[0]), float32(w*x[1]), float32(w*x[2]), float32(w*x[3])
+	for k := 1; k < len(m); k++ {
+		w, x := weights[k], &m[k]
+		v0, v1, v2, v3 := float32(w*x[0]), float32(w*x[1]), float32(w*x[2]), float32(w*x[3])
+		if distance := max(self-k, k-self); distance > 2 {
+			a, b, c, d = farMaskers(a, v0), farMaskers(b, v1), farMaskers(c, v2), farMaskers(d, v3)
+		} else {
+			a = combineMaskers(a, v0, int(radius[0]), distance)
+			b = combineMaskers(b, v1, int(radius[1]), distance)
+			c = combineMaskers(c, v2, int(radius[2]), distance)
+			d = combineMaskers(d, v3, int(radius[3]), distance)
+		}
+	}
+	*out = maskers{a, b, c, d}
 }
 
 // stereo adjusts the mid and side thresholds to those of left and right.

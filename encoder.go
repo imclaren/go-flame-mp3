@@ -269,6 +269,11 @@ type pipeline struct {
 	solver          solver
 	lastPrice       float64
 	feedback        feedback
+	// The serial encoder has no helper. The parallel encoder sets built to
+	// the channel that delivers the next frame.
+	helper *helper
+	built  <-chan *builtFrame
+	ahead  aheadPlan
 }
 
 func newPipeline(pool tablePool, c Config) *pipeline {
@@ -301,22 +306,82 @@ func (p *pipeline) enqueue(f *preparedFrame, frame *quantFrame) {
 	p.queue = append(p.queue, pendingFrame{f.mode, f.steady, frame})
 }
 
+// aheadPlan is the forecast for the next frame. The helper calculates it
+// while the solver polishes the current frame, whose price is then final.
+type aheadPlan struct {
+	// next is the frame that the forecast received. It is nil at the end.
+	received bool
+	next     *builtFrame
+	price    float64
+	future   []float32
+}
+
+func (p *pipeline) planAhead(price float64) {
+	clock := p.output
+	clock.slots.advance()
+	capacity := clock.frame().capacity
+	p.helper.start(func() {
+		a := &p.ahead
+		a.future = nil
+		if !a.received {
+			a.next, _ = pollReceive(p.built)
+			a.received = true
+		}
+		if a.next == nil || !a.next.sampled || a.next.err != nil {
+			return
+		}
+		future, err := forecast(clock.slots, capacity, func(i int) rateCurve {
+			if i+1 < len(p.queue) {
+				return p.queue[i+1].frame.curve
+			}
+			return a.next.frame.curve
+		}, price)
+		if err == nil {
+			a.future, a.price = future, price
+		}
+	})
+}
+
+// receive returns the next frame from a builder, or false after the end.
+func (p *pipeline) receive(built <-chan *builtFrame) (*builtFrame, bool) {
+	if p.ahead.received {
+		b := p.ahead.next
+		p.ahead.received, p.ahead.next = false, nil
+		return b, b != nil
+	}
+	b, ok := <-built
+	return b, ok
+}
+
 // next quantizes the oldest frame in the queue. After the end of the input
 // the planner sees silence.
 func (p *pipeline) next() (*doneFrame, error) {
-	plan, err := p.output.plan(func(i int) rateCurve {
-		if i < len(p.queue) {
-			return p.queue[i].frame.curve
+	budget := p.output.frame()
+	future := p.ahead.future
+	p.ahead.future = nil
+	var err error
+	if future == nil || p.ahead.price != p.lastPrice {
+		future, err = forecast(p.output.slots, budget.capacity, func(i int) rateCurve {
+			if i < len(p.queue) {
+				return p.queue[i].frame.curve
+			}
+			return p.silence
+		}, p.lastPrice)
+		if err != nil {
+			return nil, err
 		}
-		return p.silence
-	}, p.lastPrice)
-	if err != nil {
-		return nil, err
 	}
 	oldest := p.queue[0]
+	plan := budget.plan(oldest.frame.curve, future)
+	oldest.frame.helper = p.helper
+	if p.helper != nil && p.built != nil && !crowded() {
+		oldest.frame.priced = p.planAhead
+	}
 	p.feedback.apply(oldest.frame, oldest.steady)
-	d := &doneFrame{mode: oldest.mode, budget: p.output.frame()}
-	if d.frame, err = p.solver.quantize(oldest.frame, oldest.mode, plan, d.budget.available); err != nil {
+	d := &doneFrame{mode: oldest.mode, budget: budget}
+	d.frame, err = p.solver.quantize(oldest.frame, oldest.mode, plan, budget.available)
+	p.helper.wait()
+	if err != nil {
 		return nil, err
 	}
 	if d.settlement, err = p.output.commit(d.frame.bits); err != nil {
