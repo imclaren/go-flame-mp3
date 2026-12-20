@@ -8,9 +8,9 @@ import (
 	"math"
 	"math/big"
 	"math/rand/v2"
+	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -63,41 +63,51 @@ func TestPartitionPoint(t *testing.T) {
 
 // TestNoImplicitFusion checks that the compiler fuses a product and a sum
 // only in fma32. Any other fused instruction would make the output depend on
-// the processor.
+// the processor. The test reads the instructions and does not run them, so
+// it covers both processors on any computer.
 func TestNoImplicitFusion(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("The test reads arm64 instructions.")
-	}
 	goTool, err := exec.LookPath("go")
 	if err != nil {
 		t.Skip("The go command is not available.")
 	}
-	// The binary of a running test has no symbols, so build another one.
-	binary := filepath.Join(t.TempDir(), "flame.test")
-	if out, err := exec.Command(goTool, "test", "-c", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("The test binary cannot be built: %v.\n%s", err, out)
-	}
-	out, err := exec.Command(goTool, "tool", "objdump", "-s", `go-flame-mp3\.`, binary).Output()
-	if err != nil {
-		t.Fatalf("The test binary cannot be disassembled: %v.", err)
-	}
-	found := 0
-	lines := bufio.NewScanner(bytes.NewReader(out))
-	for lines.Scan() {
-		line := lines.Text()
-		fused := false
-		for _, name := range []string{"FMADD", "FMSUB", "FNMADD", "FNMSUB"} {
-			fused = fused || strings.Contains(line, name)
-		}
-		if !fused {
-			continue
-		}
-		found++
-		if !strings.Contains(line, "fma_arm64.go") && !strings.Contains(line, "_test.go") {
-			t.Errorf("An implicit fused operation was found: %s", strings.TrimSpace(line))
-		}
-	}
-	if found == 0 {
-		t.Error("No fused operations were found.")
+	for _, target := range [][]string{
+		{"GOOS=linux", "GOARCH=arm64"},
+		{"GOOS=linux", "GOARCH=amd64", "GOAMD64=v3"},
+	} {
+		t.Run(strings.Join(target, " "), func(t *testing.T) {
+			// The binary of a running test has no symbols, so build another
+			// one.
+			binary := filepath.Join(t.TempDir(), "flame.test")
+			build := exec.Command(goTool, "test", "-c", "-o", binary, ".")
+			build.Env = append(append(os.Environ(), "CGO_ENABLED=0"), target...)
+			if out, err := build.CombinedOutput(); err != nil {
+				t.Fatalf("The test binary cannot be built: %v.\n%s", err, out)
+			}
+			out, err := exec.Command(goTool, "tool", "objdump", "-s", `go-flame-mp3\.`, binary).Output()
+			if err != nil {
+				t.Fatalf("The test binary cannot be disassembled: %v.", err)
+			}
+			found := 0
+			lines := bufio.NewScanner(bytes.NewReader(out))
+			for lines.Scan() {
+				line := lines.Text()
+				fused := false
+				for _, name := range []string{"FMADD", "FMSUB", "FNMADD", "FNMSUB"} {
+					fused = fused || strings.Contains(line, name)
+				}
+				// The compiler creates no packed operations by itself. The
+				// vector code asks for them.
+				if !fused || strings.Contains(line, "PS ") {
+					continue
+				}
+				found++
+				if !strings.Contains(line, "fma_fused.go") && !strings.Contains(line, "_test.go") {
+					t.Errorf("An implicit fused operation was found: %s", strings.TrimSpace(line))
+				}
+			}
+			if found == 0 {
+				t.Error("No fused operations were found.")
+			}
+		})
 	}
 }

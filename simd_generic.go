@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
 
-//go:build !(goexperiment.simd && arm64 && go1.27 && !go1.28)
+//go:build !(goexperiment.simd && (amd64 || arm64) && go1.27 && !go1.28)
 
 package flame
 

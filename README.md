@@ -41,13 +41,21 @@ The package name is `flame`.
 
 ### Faster build with experimental SIMD
 
-go-flame is even faster on Apple silicon with Go's experimental SIMD support. It must be built with Go 1.27 and the following commands, which create a single `go-flame` file for all Macs:
+go-flame is even faster with Go's experimental SIMD support, which it can use on arm64, Intel and AMD processors. It must be built with Go 1.27 and this command:
+
+```sh
+GOEXPERIMENT=simd go install github.com/imclaren/go-flame-mp3/cmd/go-flame@latest
+```
+
+The SIMD version has been tested and measured on a Mac with Apple silicon (arm64) only. It has been compiled for Linux, Windows and Intel Macs, but not run on them.
+
+On a Mac, these commands create a single file for Apple silicon and Intel:
 
 ```sh
 git clone https://github.com/imclaren/go-flame-mp3.git
 cd go-flame-mp3
 GOEXPERIMENT=simd GOARCH=arm64 go build -o go-flame-arm64 ./cmd/go-flame
-GOARCH=amd64 go build -o go-flame-amd64 ./cmd/go-flame
+GOEXPERIMENT=simd GOARCH=amd64 go build -o go-flame-amd64 ./cmd/go-flame
 lipo -create -output go-flame go-flame-arm64 go-flame-amd64
 ```
 
@@ -135,7 +143,8 @@ FLAME has no parallel mode. The parallel mode of go-flame finishes a file sooner
 - The output is not always identical to that of the Rust version, for the reason given above. A comparison of hashes between the two versions can therefore fail, although both streams are valid.
 - The output was identical on arm64 and in a WebAssembly build. It has been compiled for amd64, 386, riscv64 and s390x, but not run on them. The builds for Linux, Windows, Android and iOS on arm64 have also been compiled but not run. Go uses different mathematical functions on some processors, so the golden test can fail there.
 - A normal build uses no vector instructions, because the Go compiler does not create them from ordinary loops. On one core it is about half as fast as the Rust version. Without automatic vector instructions, the Rust version needs 7.9 seconds instead of 6.0 for the file above, and go-flame needs 12.6 seconds. The rest of the difference comes from the larger number of instructions that the Go compiler produces for the same calculations.
-- The version with vector instructions needs Go 1.27, an arm64 processor and an experimental setting. All other builds use the ordinary code, which gives the same output and is slower.
+- The version with vector instructions needs Go 1.27, an experimental setting, and an arm64 processor or an Intel or AMD processor with AVX2 and FMA. All others use the ordinary code, which is slower.
+- The vector instructions for Intel and AMD have been compiled but not run, so their output and their speed are not confirmed. A fault there could produce wrong audio. A build without the experimental setting does not use them.
 - The parallel mode uses between four and five processor cores. One goroutine must code the frames in order, so more cores do not make it faster. With fewer than five cores for each active encoder, the mode does without one of its goroutines and is slower.
 - The output rate is 44100 or 48000 Hz, and the input rate must be at least 44100 Hz. Other input must be converted first.
 - The bitrate is constant, from 32 to 160 kbit/s per channel and up to 320 kbit/s in total. Variable and average bitrates are not available.
