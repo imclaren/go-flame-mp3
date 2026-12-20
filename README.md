@@ -109,17 +109,24 @@ The differences therefore come from the last bit of functions such as the arctan
 
 ### Speed
 
-These figures are for a stereo file of 552.6 seconds at 44100 Hz and 96 kbit/s, on an Apple M2 Pro. Each figure is the median of five runs. The table starts with the fastest encoder. A speed of 100 means that 100 seconds of audio take one second to encode.
+These figures are for a stereo file of 552.6 seconds at 44100 Hz and 96 kbit/s, on an Apple M2 Pro. Each figure is the median of five runs. A speed of 100 means that 100 seconds of audio take one second to encode.
 
-| Encoder | Language | Mode | Speed | Processor time |
-|---|---|---|---|---|
-| Granule 0.4.0 | Rust | Parallel | 218 | 6.6 s |
-| go-flame with `GOEXPERIMENT=simd` | Go | Parallel | 165 | 13.3 s |
-| go-flame | Go | Parallel | 156 | 15.7 s |
-| FLAME (revision `1a4f065`) | C | Serial | 110 | 5.0 s |
-| Granule 0.4.0 | Rust | Serial | 94 | 5.9 s |
-| go-flame with `GOEXPERIMENT=simd` | Go | Serial | 55 | 10.0 s |
-| go-flame | Go | Serial | 44 | 12.5 s |
+Parallel mode, fastest first:
+
+| Encoder | Language | Speed | Processor time |
+|---|---|---|---|
+| Granule 0.4.0 | Rust | 218 | 6.6 s |
+| go-flame with `GOEXPERIMENT=simd` | Go | 165 | 13.3 s |
+| go-flame | Go | 156 | 15.7 s |
+
+Serial mode, fastest first:
+
+| Encoder | Language | Speed | Processor time |
+|---|---|---|---|
+| FLAME (revision `1a4f065`) | C | 110 | 5.0 s |
+| Granule 0.4.0 | Rust | 94 | 5.9 s |
+| go-flame with `GOEXPERIMENT=simd` | Go | 55 | 10.0 s |
+| go-flame | Go | 44 | 12.5 s |
 
 FLAME has no parallel mode. The parallel mode of go-flame finishes a file sooner than FLAME, but it uses about three times as much processor time.
 
