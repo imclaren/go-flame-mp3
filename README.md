@@ -1,12 +1,12 @@
 # go-flame
 
-go-flame is a constant-bitrate MP3 encoder in pure Go, with a library and a command. It is a port of [Granule](https://github.com/djschilling/granule-mp3) 0.4.0, which is a Rust port of Marco Arment's [FLAME](https://github.com/marcoarment/flame), a version of the LAME encoder that is tuned for podcasts.
+go-flame-mp3 is a constant-bitrate MP3 encoder in pure Go, with a library and a command. It is a port of [Granule](https://github.com/djschilling/granule-mp3) 0.4.0, which is a Rust port of Marco Arment's [FLAME](https://github.com/marcoarment/flame), a version of the LAME encoder that is tuned for podcasts.
 
 ## Purpose
 
 Podcasts often use MP3 at low constant bitrates, because every player supports the format and can seek in it. Conventional encoders lose quality at such rates. FLAME spends the available bits better: it plans the use of the bit reservoir 48 frames ahead and compares the rate and the distortion of many versions of each frequency band.
 
-go-flame makes this method available to Go programs without cgo, a C library or an external program.
+go-flame-mp3 makes this method available to Go programs without cgo, a C library or an external program.
 
 ## When to use it and when not to
 
@@ -41,7 +41,7 @@ The package name is `flame`.
 
 ### Faster build with experimental SIMD
 
-go-flame is even faster with Go's experimental SIMD support, which it can use on arm64, Intel and AMD processors. It must be built with Go 1.27 and this command:
+go-flame-mp3 is even faster with Go's experimental SIMD support, which it can use on arm64, Intel and AMD processors. It must be built with Go 1.27 and this command:
 
 ```sh
 GOEXPERIMENT=simd go install github.com/imclaren/go-flame-mp3/cmd/go-flame@latest
@@ -124,8 +124,8 @@ Parallel mode, fastest first:
 | Encoder | Language | Speed | Processor time |
 |---|---|---|---|
 | Granule 0.4.0 | Rust | 218 | 6.6 s |
-| go-flame with `GOEXPERIMENT=simd` | Go | 165 | 13.3 s |
-| go-flame | Go | 156 | 15.7 s |
+| go-flame-mp3 with `GOEXPERIMENT=simd` | Go | 165 | 13.3 s |
+| go-flame-mp3 | Go | 156 | 15.7 s |
 
 Serial mode, fastest first:
 
@@ -133,10 +133,10 @@ Serial mode, fastest first:
 |---|---|---|---|
 | FLAME (revision `1a4f065`) | C | 110 | 5.0 s |
 | Granule 0.4.0 | Rust | 94 | 5.9 s |
-| go-flame with `GOEXPERIMENT=simd` | Go | 55 | 10.0 s |
-| go-flame | Go | 44 | 12.5 s |
+| go-flame-mp3 with `GOEXPERIMENT=simd` | Go | 55 | 10.0 s |
+| go-flame-mp3 | Go | 44 | 12.5 s |
 
-FLAME has no parallel mode. The parallel mode of go-flame finishes a file sooner than FLAME, but it uses about three times as much processor time.
+FLAME has no parallel mode. The parallel mode of go-flame-mp3 finishes a file sooner than FLAME, but it uses about three times as much processor time.
 
 ## Limitations
 
@@ -158,6 +158,6 @@ The output is MPEG-1 Audio Layer III, as defined in ISO/IEC 11172-3, with mono, 
 
 ## Licence
 
-go-flame is licensed under the GNU Library General Public License, version 2 or any later version. See [COPYING](COPYING) for the licence and [NOTICE.md](NOTICE.md) for the authors, the changes and the original notices. Go links a library into the program statically, so a program that you distribute with this module must allow its users to rebuild it with a changed version of the module. The command `go-flame --license` prints both texts.
+go-flame-mp3 is licensed under the GNU Library General Public License, version 2 or any later version. See [COPYING](COPYING) for the licence and [NOTICE.md](NOTICE.md) for the authors, the changes and the original notices. Go links a library into the program statically, so a program that you distribute with this module must allow its users to rebuild it with a changed version of the module. The command `go-flame --license` prints both texts.
 
 Granule's own [licensing notes](https://github.com/djschilling/granule-mp3/blob/main/LICENSING.md) describe open questions about the history of the Fourier transform code. The same questions apply to this port.
