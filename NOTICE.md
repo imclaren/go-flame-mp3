@@ -1,6 +1,6 @@
 # Licence and attribution
 
-go-flame is an independent Go port of [Granule](https://github.com/djschilling/granule-mp3) by David Schilling. Granule is a Rust port of [FLAME](https://github.com/marcoarment/flame) by Marco Arment, which builds on the work of the [LAME project](https://lame.sourceforge.io/) and its contributors. The upstream projects do not maintain this repository. The port was written with extensive AI assistance.
+go-flame-mp3 is an independent Go port of [Granule](https://github.com/djschilling/granule-mp3) by David Schilling. Granule is a Rust port of [FLAME](https://github.com/marcoarment/flame) by Marco Arment, which builds on the work of the [LAME project](https://lame.sourceforge.io/) and its contributors. The upstream projects do not maintain this repository. The port was written with extensive AI assistance.
 
 ## Scope
 

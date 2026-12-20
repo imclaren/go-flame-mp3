@@ -1,4 +1,4 @@
-# go-flame
+# go-flame-mp3
 
 go-flame-mp3 is a constant-bitrate MP3 encoder in pure Go, with a library and a command. It is a port of [Granule](https://github.com/djschilling/granule-mp3) 0.4.0, which is a Rust port of Marco Arment's [FLAME](https://github.com/marcoarment/flame), a version of the LAME encoder that is tuned for podcasts.
 
@@ -28,7 +28,7 @@ Do not use it in these cases:
 Go 1.25 or later is required. Install the command with:
 
 ```sh
-go install github.com/imclaren/go-flame-mp3/cmd/go-flame@latest
+go install github.com/imclaren/go-flame-mp3/cmd/go-flame-mp3@latest
 ```
 
 Add the library to a module with:
@@ -44,7 +44,7 @@ The package name is `flame`.
 go-flame-mp3 is even faster with Go's experimental SIMD support, which it can use on arm64, Intel and AMD processors. It must be built with Go 1.27 and this command:
 
 ```sh
-GOEXPERIMENT=simd go install github.com/imclaren/go-flame-mp3/cmd/go-flame@latest
+GOEXPERIMENT=simd go install github.com/imclaren/go-flame-mp3/cmd/go-flame-mp3@latest
 ```
 
 The SIMD version has been tested and measured on a Mac with Apple silicon (arm64) only. It has been compiled for Linux, Windows and Intel Macs, but not run on them.
@@ -54,9 +54,9 @@ On a Mac, these commands create a single file for Apple silicon and Intel:
 ```sh
 git clone https://github.com/imclaren/go-flame-mp3.git
 cd go-flame-mp3
-GOEXPERIMENT=simd GOARCH=arm64 go build -o go-flame-arm64 ./cmd/go-flame
-GOEXPERIMENT=simd GOARCH=amd64 go build -o go-flame-amd64 ./cmd/go-flame
-lipo -create -output go-flame go-flame-arm64 go-flame-amd64
+GOEXPERIMENT=simd GOARCH=arm64 go build -o go-flame-mp3-arm64 ./cmd/go-flame-mp3
+GOEXPERIMENT=simd GOARCH=amd64 go build -o go-flame-mp3-amd64 ./cmd/go-flame-mp3
+lipo -create -output go-flame-mp3 go-flame-mp3-arm64 go-flame-mp3-amd64
 ```
 
 ## Usage
@@ -64,12 +64,12 @@ lipo -create -output go-flame go-flame-arm64 go-flame-amd64
 The command reads WAV files or raw PCM data:
 
 ```sh
-go-flame -b 96 input.wav output.mp3
-go-flame -b 64 --gapless --title "Episode 1" --artist "A Podcast" input.wav episode.mp3
-go-flame --raw --rate 48000 --channels 1 -b 64 - - < voice.pcm > voice.mp3
+go-flame-mp3 -b 96 input.wav output.mp3
+go-flame-mp3 -b 64 --gapless --title "Episode 1" --artist "A Podcast" input.wav episode.mp3
+go-flame-mp3 --raw --rate 48000 --channels 1 -b 64 - - < voice.pcm > voice.mp3
 ```
 
-It never overwrites an existing file. Run `go-flame --help` for all options.
+It never overwrites an existing file. Run `go-flame-mp3 --help` for all options.
 
 The library writes to any `io.Writer`:
 
@@ -100,7 +100,7 @@ return enc.Close()
 | Run all tests with the race detector | `go test -race ./...` |
 | Fuzz the encoder | `go test -run '^$' -fuzz '^FuzzEncoder$' -fuzztime 40s .` |
 | Fuzz the stream inspection | `go test -run '^$' -fuzz '^FuzzInspect$' -fuzztime 40s .` |
-| Fuzz the WAV reader | `go test -run '^$' -fuzz '^FuzzReadWAVHeader$' -fuzztime 20s ./cmd/go-flame` |
+| Fuzz the WAV reader | `go test -run '^$' -fuzz '^FuzzReadWAVHeader$' -fuzztime 20s ./cmd/go-flame-mp3` |
 | Run the benchmarks | `go test -run '^$' -bench . .` |
 | Update the golden file | `go test -run '^TestGolden$' . -update` |
 
@@ -142,7 +142,7 @@ FLAME has no parallel mode. The parallel mode of go-flame-mp3 finishes a file so
 
 - The output is not always identical to that of the Rust version, for the reason given above. A comparison of hashes between the two versions can therefore fail, although both streams are valid.
 - The output was identical on arm64 and in a WebAssembly build. It has been compiled for amd64, 386, riscv64 and s390x, but not run on them. The builds for Linux, Windows, Android and iOS on arm64 have also been compiled but not run. Go uses different mathematical functions on some processors, so the golden test can fail there.
-- A normal build uses no vector instructions, because the Go compiler does not create them from ordinary loops. On one core it is about half as fast as the Rust version. Without automatic vector instructions, the Rust version needs 7.9 seconds instead of 6.0 for the file above, and go-flame needs 12.6 seconds. The rest of the difference comes from the larger number of instructions that the Go compiler produces for the same calculations.
+- A normal build uses no vector instructions, because the Go compiler does not create them from ordinary loops. On one core it is about half as fast as the Rust version. Without automatic vector instructions, the Rust version needs 7.9 seconds instead of 6.0 for the file above, and go-flame-mp3 needs 12.6 seconds. The rest of the difference comes from the larger number of instructions that the Go compiler produces for the same calculations.
 - The version with vector instructions needs Go 1.27, an experimental setting, and an arm64 processor or an Intel or AMD processor with AVX2 and FMA. All others use the ordinary code, which is slower.
 - The vector instructions for Intel and AMD have been compiled but not run, so their output and their speed are not confirmed. A fault there could produce wrong audio. A build without the experimental setting does not use them.
 - The parallel mode uses between four and five processor cores. One goroutine must code the frames in order, so more cores do not make it faster. With fewer than five cores for each active encoder, the mode does without one of its goroutines and is slower.
@@ -158,6 +158,6 @@ The output is MPEG-1 Audio Layer III, as defined in ISO/IEC 11172-3, with mono, 
 
 ## Licence
 
-go-flame-mp3 is licensed under the GNU Library General Public License, version 2 or any later version. See [COPYING](COPYING) for the licence and [NOTICE.md](NOTICE.md) for the authors, the changes and the original notices. Go links a library into the program statically, so a program that you distribute with this module must allow its users to rebuild it with a changed version of the module. The command `go-flame --license` prints both texts.
+go-flame-mp3 is licensed under the GNU Library General Public License, version 2 or any later version. See [COPYING](COPYING) for the licence and [NOTICE.md](NOTICE.md) for the authors, the changes and the original notices. Go links a library into the program statically, so a program that you distribute with this module must allow its users to rebuild it with a changed version of the module. The command `go-flame-mp3 --license` prints both texts.
 
 Granule's own [licensing notes](https://github.com/djschilling/granule-mp3/blob/main/LICENSING.md) describe open questions about the history of the Fourier transform code. The same questions apply to this port.

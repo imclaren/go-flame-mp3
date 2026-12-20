@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
 // Go port of the Granule command, modified 2026-12-20. See NOTICE.md.
 
-// The go-flame command encodes WAV files and raw PCM data to MP3.
+// The go-flame-mp3 command encodes WAV files and raw PCM data to MP3.
 package main
 
 import (
@@ -21,9 +21,9 @@ import (
 
 const version = "0.3.0"
 
-const help = `go-flame encodes WAV or raw PCM data to constant-bitrate MP3.
+const help = `go-flame-mp3 encodes WAV or raw PCM data to constant-bitrate MP3.
 
-Usage: go-flame [OPTIONS] INPUT OUTPUT
+Usage: go-flame-mp3 [OPTIONS] INPUT OUTPUT
 
 Use - for standard input or output. Existing files are never overwritten.
 WAV input must have 16-bit or 24-bit integers or 32-bit floating-point
@@ -52,8 +52,8 @@ Options:
       --license        Show the licence and the upstream notices.
 
 Examples:
-  go-flame -b 128 input.wav output.mp3
-  go-flame --raw --rate 48000 --channels 1 -b 64 - - < voice.pcm > voice.mp3
+  go-flame-mp3 -b 128 input.wav output.mp3
+  go-flame-mp3 --raw --rate 48000 --channels 1 -b 64 - - < voice.pcm > voice.mp3
 
 This program is licensed under LGPL-2.0-or-later and has no warranty. It
 includes code adapted from Granule, FLAME and LAME.
@@ -108,7 +108,7 @@ func parse(args []string, stdout io.Writer) (*options, error) {
 			_, err = io.WriteString(stdout, help)
 			return nil, err
 		case "-V", "--version":
-			_, err = fmt.Fprintln(stdout, "go-flame", version)
+			_, err = fmt.Fprintln(stdout, "go-flame-mp3", version)
 			return nil, err
 		case "--license":
 			_, err = io.WriteString(stdout, flame.License())
@@ -186,7 +186,7 @@ func main() {
 	}
 	if err != nil {
 		message := strings.TrimPrefix(err.Error(), "flame: ")
-		fmt.Fprintf(os.Stderr, "go-flame: %s.\n", strings.TrimSuffix(message, "."))
+		fmt.Fprintf(os.Stderr, "go-flame-mp3: %s.\n", strings.TrimSuffix(message, "."))
 		os.Exit(1)
 	}
 }
