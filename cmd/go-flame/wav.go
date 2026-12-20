@@ -8,7 +8,7 @@ import (
 	"errors"
 	"io"
 
-	flame "github.com/imclaren/go-flame"
+	flame "github.com/imclaren/go-flame-mp3"
 )
 
 // sampleFormat is the encoding of one little-endian sample.

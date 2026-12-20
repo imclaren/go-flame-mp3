@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	flame "github.com/imclaren/go-flame"
+	flame "github.com/imclaren/go-flame-mp3"
 )
 
 const version = "0.2.0"

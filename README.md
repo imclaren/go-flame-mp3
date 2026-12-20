@@ -28,13 +28,13 @@ Do not use it in these cases:
 Go 1.25 or later is required. Install the command with:
 
 ```sh
-go install github.com/imclaren/go-flame/cmd/go-flame@latest
+go install github.com/imclaren/go-flame-mp3/cmd/go-flame@latest
 ```
 
 Add the library to a module with:
 
 ```sh
-go get github.com/imclaren/go-flame@latest
+go get github.com/imclaren/go-flame-mp3@latest
 ```
 
 The package name is `flame`.
@@ -44,8 +44,8 @@ The package name is `flame`.
 go-flame is even faster on Apple silicon with Go's experimental SIMD support. It must be built with Go 1.27 and the following commands, which create a single `go-flame` file for all Macs:
 
 ```sh
-git clone https://github.com/imclaren/go-flame.git
-cd go-flame
+git clone https://github.com/imclaren/go-flame-mp3.git
+cd go-flame-mp3
 GOEXPERIMENT=simd GOARCH=arm64 go build -o go-flame-arm64 ./cmd/go-flame
 GOARCH=amd64 go build -o go-flame-amd64 ./cmd/go-flame
 lipo -create -output go-flame go-flame-arm64 go-flame-amd64

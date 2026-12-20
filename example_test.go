@@ -8,7 +8,7 @@ import (
 	"log"
 	"math"
 
-	flame "github.com/imclaren/go-flame"
+	flame "github.com/imclaren/go-flame-mp3"
 )
 
 // This example encodes one second of a tone at 64 kbit/s.

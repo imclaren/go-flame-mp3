@@ -77,7 +77,7 @@ func TestNoImplicitFusion(t *testing.T) {
 	if out, err := exec.Command(goTool, "test", "-c", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("The test binary cannot be built: %v.\n%s", err, out)
 	}
-	out, err := exec.Command(goTool, "tool", "objdump", "-s", `go-flame\.`, binary).Output()
+	out, err := exec.Command(goTool, "tool", "objdump", "-s", `go-flame-mp3\.`, binary).Output()
 	if err != nil {
 		t.Fatalf("The test binary cannot be disassembled: %v.", err)
 	}

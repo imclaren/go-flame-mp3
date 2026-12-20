@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	flame "github.com/imclaren/go-flame"
+	flame "github.com/imclaren/go-flame-mp3"
 )
 
 // wav returns a file with one format chunk, one extra chunk and the data.
