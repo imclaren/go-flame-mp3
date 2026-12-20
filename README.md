@@ -39,40 +39,17 @@ go get github.com/imclaren/go-flame@latest
 
 The package name is `flame`.
 
-### Optional vector instructions
+### Faster build with experimental SIMD
 
-Vector instructions process several numbers at once. Go 1.27 has an experimental `simd` package that makes them available without assembly. This module uses the package on arm64 processors, such as those in Apple silicon Macs, when the `GOEXPERIMENT` setting is present:
-
-```sh
-GOEXPERIMENT=simd go install github.com/imclaren/go-flame/cmd/go-flame@latest
-```
-
-The output has the same bytes with and without the setting. The setting applies to the whole program, so a program that uses the library must be built with it as well.
-
-The setting also works when one computer builds for another, and it needs no additional tools. For example, a Mac can build the command for Linux on arm64 from a copy of this repository:
+go-flame is even faster on Apple silicon with Go's experimental SIMD support. It must be built with Go 1.27 and the following commands, which create a single `go-flame` file for all Macs:
 
 ```sh
-GOEXPERIMENT=simd GOOS=linux GOARCH=arm64 go build -o go-flame-linux-arm64 ./cmd/go-flame
+git clone https://github.com/imclaren/go-flame.git
+cd go-flame
+GOEXPERIMENT=simd GOARCH=arm64 go build -o go-flame-arm64 ./cmd/go-flame
+GOARCH=amd64 go build -o go-flame-amd64 ./cmd/go-flame
+lipo -create -output go-flame go-flame-arm64 go-flame-amd64
 ```
-
-The effect depends on the target and not on the computer that runs the build:
-
-| Target | Effect of the setting with Go 1.27 |
-|---|---|
-| macOS, Linux, Windows, Android and iOS on arm64 | The build uses vector instructions. |
-| Any system on amd64 (Intel and AMD), 386, riscv64 or WebAssembly | The build succeeds and uses the ordinary code. |
-
-The same setting is therefore safe for all targets. On a Mac, these commands create one file for both Apple silicon and Intel, in which only the part for Apple silicon uses vector instructions:
-
-```sh
-GOEXPERIMENT=simd GOOS=darwin GOARCH=arm64 go build -o go-flame-arm64 ./cmd/go-flame
-GOEXPERIMENT=simd GOOS=darwin GOARCH=amd64 go build -o go-flame-amd64 ./cmd/go-flame
-lipo -create -output go-flame-universal go-flame-arm64 go-flame-amd64
-```
-
-To find out whether a file was built with the setting, run `go version -m` with the name of the file. The output then contains `GOEXPERIMENT=simd`.
-
-The version of Go matters as well. Go 1.25 rejects the setting with an error. Go 1.26 accepts it and uses the ordinary code. Versions after 1.27 also use the ordinary code until this module has been tested with them, because the package is experimental and can change.
 
 ## Usage
 
